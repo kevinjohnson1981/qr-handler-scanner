@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <title>QR Handler Scanner</title>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <style>
+    :root{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#111827;background:#f3f4f6}
+    *{box-sizing:border-box} body{margin:0;min-height:100vh;padding:16px}.app{width:min(680px,100%);margin:0 auto}.card{background:#fff;border-radius:18px;padding:18px;box-shadow:0 12px 34px rgba(0,0,0,.10)}
+    h1{margin:0 0 6px;font-size:28px}.sub{margin:0 0 16px;color:#4b5563}.status-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}.pill{border-radius:999px;padding:7px 11px;font-weight:800;font-size:14px;background:#e5e7eb}.online{background:#dcfce7;color:#166534}.offline{background:#fee2e2;color:#991b1b}
+    .camera-wrap{position:relative;width:100%;overflow:hidden;border-radius:16px;background:#000;aspect-ratio:3/4}video{width:100%;height:100%;display:block;object-fit:cover}canvas{display:none}.guide{position:absolute;inset:18%;border:4px solid rgba(255,255,255,.92);border-radius:18px;box-shadow:0 0 0 999px rgba(0,0,0,.18);pointer-events:none}
+    .check-overlay{position:absolute;inset:0;display:none;place-items:center;background:rgba(0,0,0,.38);z-index:5}.check-overlay.show{display:grid}.check{font-size:clamp(150px,45vw,300px);line-height:1;color:#00ff66;font-weight:900;text-shadow:0 0 35px rgba(0,255,102,.95)}
+    .controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}button,input{width:100%;border-radius:12px;font-size:17px}button{border:0;padding:13px 14px;font-weight:850;cursor:pointer;background:#2563eb;color:#fff}button.secondary{background:#374151}button.warning{background:#b45309}button:disabled{opacity:.55;cursor:not-allowed}.field{margin-top:14px}label{display:block;font-weight:800;margin-bottom:6px}input{border:1px solid #cbd5e1;padding:12px;background:#fff}.message{margin-top:14px;min-height:54px;border-radius:12px;padding:12px;background:#f3f4f6;font-weight:750;white-space:pre-line}.message.ok{background:#dcfce7;color:#166534}.message.err{background:#fee2e2;color:#991b1b}.setup{margin-top:14px;border-top:1px solid #e5e7eb;padding-top:14px}.small{color:#6b7280;font-size:13px;margin-top:8px}
+    @media (max-width:520px){body{padding:0;background:#fff}.card{border-radius:0;min-height:100vh;box-shadow:none}.controls{grid-template-columns:1fr}.camera-wrap{aspect-ratio:4/5}}
+  </style>
+</head>
+<body>
+<main class="app"><section class="card">
+  <h1>QR Handler Scanner</h1><p class="sub">Scan each wristband as the handler goes up.</p>
+  <div class="status-row"><span id="connectionPill" class="pill">Checking connection…</span><span id="queuePill" class="pill">Queued: 0</span><span id="endpointPill" class="pill">Backend: not set</span></div>
+  <div class="camera-wrap"><video id="video" playsinline muted></video><canvas id="canvas"></canvas><div class="guide"></div><div id="checkOverlay" class="check-overlay"><div class="check">✓</div></div></div>
+  <div class="controls"><button id="startButton">Start Camera</button><button id="flipButton" class="secondary" disabled>Flip Camera</button><button id="syncButton" class="warning">Sync Queued Scans</button><button id="stopButton" class="secondary" disabled>Stop Camera</button></div>
+  <div class="field"><label for="heatInput">Heat or round (optional)</label><input id="heatInput" autocomplete="off" placeholder="Example: Heat 1"></div>
+  <div id="message" class="message">Add the backend URL below, then start the camera.</div>
+  <div class="setup"><label for="endpointInput">Google Apps Script Web App URL</label><input id="endpointInput" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec"><button id="saveEndpointButton" class="secondary" style="margin-top:10px">Save Backend URL</button><div class="small">This is saved only on this device. A personalized template link can fill it automatically.</div></div>
+</section></main>
+<script>
+const STORAGE_ENDPOINT='qr_handler_scanner_endpoint';
+const STORAGE_QUEUE='qr_handler_scanner_queue';
+const video=document.getElementById('video');
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d',{willReadFrequently:true});
+const startButton=document.getElementById('startButton');
+const flipButton=document.getElementById('flipButton');
+const stopButton=document.getElementById('stopButton');
+const syncButton=document.getElementById('syncButton');
+const saveEndpointButton=document.getElementById('saveEndpointButton');
+const endpointInput=document.getElementById('endpointInput');
+const heatInput=document.getElementById('heatInput');
+const message=document.getElementById('message');
+const connectionPill=document.getElementById('connectionPill');
+const queuePill=document.getElementById('queuePill');
+const endpointPill=document.getElementById('endpointPill');
+const checkOverlay=document.getElementById('checkOverlay');
+let stream=null, animationFrameId=null, facingMode='environment', scanLocked=false;
+function setMessage(text,type=''){message.textContent=text;message.className='message'+(type?' '+type:'')}
+function getQueue(){try{const v=JSON.parse(localStorage.getItem(STORAGE_QUEUE)||'[]');return Array.isArray(v)?v:[]}catch{return[]}}
+function saveQueue(q){localStorage.setItem(STORAGE_QUEUE,JSON.stringify(q));updateStatus()}
+function queueScan(item){const q=getQueue();q.push(item);saveQueue(q)}
+function getEndpoint(){return(localStorage.getItem(STORAGE_ENDPOINT)||'').trim()}
+function saveEndpoint(value){const e=String(value||'').trim();if(!e.startsWith('https://script.google.com/')||!e.includes('/exec'))throw new Error('Please enter the deployed Apps Script URL ending in /exec.');localStorage.setItem(STORAGE_ENDPOINT,e);endpointInput.value=e;updateStatus();return e}
+function loadEndpointFromPage(){const p=new URLSearchParams(location.search);const fromLink=(p.get('endpoint')||'').trim();if(fromLink){try{saveEndpoint(fromLink)}catch(e){setMessage(e.message,'err')}}else endpointInput.value=getEndpoint()}
+function updateStatus(){const online=navigator.onLine;connectionPill.textContent=online?'Online':'Offline';connectionPill.className='pill '+(online?'online':'offline');queuePill.textContent='Queued: '+getQueue().length;endpointPill.textContent=getEndpoint()?'Backend: connected':'Backend: not set'}
+function extractId(text){text=String(text||'').trim();if(!text)return'';try{const u=new URL(text);const id=u.searchParams.get('id');if(id)return id.trim().toUpperCase()}catch{}if(/^[A-Za-z0-9_-]+$/.test(text))return text.toUpperCase();const m=text.match(/[?&]id=([^&#]+)/i);return m?decodeURIComponent(m[1]).trim().toUpperCase():''}
+function showGreenCheck(){checkOverlay.classList.add('show');setTimeout(()=>checkOverlay.classList.remove('show'),900)}
+function jsonpRequest(endpoint,params,timeoutMs=12000){return new Promise((resolve,reject)=>{const cb='__qrCallback_'+Date.now()+'_'+Math.random().toString(36).slice(2);const script=document.createElement('script');const url=new URL(endpoint);Object.entries(params).forEach(([k,v])=>{if(v!==undefined&&v!==null&&v!=='')url.searchParams.set(k,v)});url.searchParams.set('callback',cb);let done=false;const cleanup=()=>{if(done)return;done=true;clearTimeout(timer);script.remove();try{delete window[cb]}catch{}};window[cb]=data=>{cleanup();resolve(data)};script.onerror=()=>{cleanup();reject(new Error('Could not reach the Google Sheet backend.'))};const timer=setTimeout(()=>{cleanup();reject(new Error('The backend did not respond in time.'))},timeoutMs);script.src=url.toString();document.body.appendChild(script)})}
+async function submitScan(item,fromQueue=false){const endpoint=getEndpoint();if(!endpoint)throw new Error('Backend URL has not been saved.');const r=await jsonpRequest(endpoint,{action:'log',id:item.id,heat:item.heat,scannedAt:fromQueue?item.scannedAt:''});if(!r||!r.ok)throw new Error(r?.error||'The scan was not accepted.');return r}
+async function handleDecodedText(text){if(scanLocked)return;const id=extractId(text);if(!id){setMessage('QR code found, but no wristband ID could be read.','err');return}scanLocked=true;showGreenCheck();const item={id,heat:heatInput.value.trim(),scannedAt:Date.now()};setMessage('Saving wristband '+id+'…');if(!navigator.onLine){queueScan(item);setMessage('Saved offline: '+id+'\nIt will sync when internet returns.','ok');setTimeout(()=>scanLocked=false,1800);return}try{const r=await submitScan(item,false);const handler=r.handler||id;setMessage(r.dedup?'Already scanned: '+handler:'Saved: '+handler+'\nAttempt '+r.attempt,'ok')}catch(e){queueScan(item);setMessage('Saved to the offline queue: '+id+'\nReason: '+e.message,'err')}finally{updateStatus();setTimeout(()=>scanLocked=false,1800)}}
+async function syncQueue(){const q=getQueue();if(!q.length){setMessage('There are no queued scans to sync.');return}if(!navigator.onLine){setMessage('This device is offline. Connect to the internet before syncing.','err');return}syncButton.disabled=true;setMessage('Syncing '+q.length+' queued scan(s)…');const remaining=[];let synced=0;for(const item of q){try{await submitScan(item,true);synced++}catch{remaining.push(item)}}saveQueue(remaining);syncButton.disabled=false;setMessage('Synced: '+synced+'\nStill queued: '+remaining.length,remaining.length?'err':'ok')}
+async function startCamera(){if(!getEndpoint()){setMessage('Save the Google Apps Script backend URL first.','err');return}if(!navigator.mediaDevices?.getUserMedia){setMessage('This browser does not support camera access.','err');return}stopCamera();setMessage('Requesting camera permission…');try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facingMode},width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();startButton.disabled=true;flipButton.disabled=false;stopButton.disabled=false;setMessage('Camera ready. Hold a QR code inside the box.','ok');scanFrame()}catch(e){setMessage('Camera error\nName: '+e.name+'\nMessage: '+e.message+'\nSecure page: '+window.isSecureContext,'err')}}
+function stopCamera(){if(animationFrameId){cancelAnimationFrame(animationFrameId);animationFrameId=null}if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}video.srcObject=null;startButton.disabled=false;flipButton.disabled=true;stopButton.disabled=true}
+async function flipCamera(){facingMode=facingMode==='environment'?'user':'environment';await startCamera()}
+function scanFrame(){if(!stream)return;if(video.readyState===video.HAVE_ENOUGH_DATA&&video.videoWidth>0&&video.videoHeight>0){canvas.width=video.videoWidth;canvas.height=video.videoHeight;ctx.drawImage(video,0,0,canvas.width,canvas.height);const imageData=ctx.getImageData(0,0,canvas.width,canvas.height);const code=jsQR(imageData.data,imageData.width,imageData.height,{inversionAttempts:'dontInvert'});if(code?.data)handleDecodedText(code.data)}animationFrameId=requestAnimationFrame(scanFrame)}
+saveEndpointButton.addEventListener('click',()=>{try{saveEndpoint(endpointInput.value);setMessage('Backend URL saved. You can now start the camera.','ok')}catch(e){setMessage(e.message,'err')}});
+startButton.addEventListener('click',startCamera);stopButton.addEventListener('click',stopCamera);flipButton.addEventListener('click',flipCamera);syncButton.addEventListener('click',syncQueue);
+addEventListener('online',()=>{updateStatus();if(getQueue().length)setMessage('Internet restored. Tap Sync Queued Scans.','ok')});addEventListener('offline',updateStatus);addEventListener('beforeunload',stopCamera);
+loadEndpointFromPage();updateStatus();if(getEndpoint())setMessage('Backend connected. Tap Start Camera.');
+</script>
+</body>
+</html>
